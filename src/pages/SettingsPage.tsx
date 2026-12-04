@@ -29,7 +29,7 @@ const csvCell = (v: unknown) => {
 }
 
 export function SettingsPage() {
-  const { session, items, games, copies, reload, loading, signOut } = useStore()
+  const { session, offline, offlineEmail, items, games, copies, reload, loading, signOut } = useStore()
   const [theme, setTheme] = useLocalState<Theme>('ludo-theme', () => 'auto')
   const [diag, setDiag] = useState<Diagnostic | null>(null)
   const [fn, setFn] = useState<{ p?: Ping; err?: string; testing?: boolean } | null>(null)
@@ -93,7 +93,7 @@ export function SettingsPage() {
       <section className="block">
         <h2>Compte</h2>
         <p>
-          Connecté en tant que <strong>{session?.user.email}</strong>
+          {offline ? 'Hors ligne · compte' : 'Connecté en tant que'} <strong>{session?.user.email ?? offlineEmail}</strong>
         </p>
         <button type="button" className="btn" onClick={signOut}>
           <Icon name="logout" size={18} /> Se déconnecter

@@ -12,7 +12,7 @@ import type { Family } from '../lib/types'
 const migrate = (q: Query): Query => ({ ...defaultQuery(), ...q, filters: { ...emptyFilters(), ...q.filters } })
 
 export function CollectionPage({ wishlist }: { wishlist: boolean }) {
-  const { items, loading, ready, error, reload } = useStore()
+  const { items, loading, ready, error, reload, offline } = useStore()
   const wide = useWide()
   const [query, setQuery] = useLocalState<Query>(wishlist ? 'ludo-query-wishlist' : 'ludo-query-collection', defaultQuery, migrate)
   const [saved, setSaved] = useLocalState<SavedView[]>('ludo-saved-views', () => [])
@@ -113,7 +113,7 @@ export function CollectionPage({ wishlist }: { wishlist: boolean }) {
           {loading && <span className="muted small">Mise à jour…</span>}
         </div>
 
-        {error && (
+        {error && !offline && (
           <div className="alert" role="alert">
             Impossible de charger la collection : {error}{' '}
             <button type="button" className="link-btn" onClick={reload}>

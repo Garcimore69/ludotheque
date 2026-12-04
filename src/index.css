@@ -2091,3 +2091,25 @@ button.row:disabled {
 .scan-family {
   margin: 0 0 12px;
 }
+
+/* ==========================================================================
+   Mode hors ligne
+   ========================================================================== */
+.offline-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  margin: 12px 16px 0;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  font-size: 14px;
+}
+.offline-banner p {
+  margin: 0;
+  min-width: 12em;
+}
+.offline-banner .grow {
+  flex: 1;
+}
