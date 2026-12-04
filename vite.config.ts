@@ -14,7 +14,19 @@ export default defineConfig({
       includeAssets: ['apple-touch-icon.png'],
       workbox: {
         // Jaquettes (BGG, IGDB, Open Library) gardées sur l'appareil : affichage rapide et hors-ligne
+        // Toute page de l'app s'ouvre hors ligne (navigation par #/…)
+        navigateFallback: 'index.html',
         runtimeCaching: [
+          {
+            // Polices : l'app garde son apparence hors ligne
+            urlPattern: ({ url }) => url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com',
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'polices',
+              expiration: { maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 * 365 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
           {
             urlPattern: ({ url }) => ['cf.geekdo-images.com', 'images.igdb.com', 'covers.openlibrary.org'].includes(url.hostname),
             handler: 'CacheFirst',

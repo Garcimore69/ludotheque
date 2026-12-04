@@ -30,7 +30,7 @@ const NAV: NavItem[] = [
 ]
 
 function Shell({ route, children }: { route: Route; children: ReactNode }) {
-  const { items } = useStore()
+  const { items, offline, reload, loading, leaveOffline } = useStore()
   const owned = items.filter((i) => i.copy.status === 'owned' || i.copy.status === 'loaned').length
   const wish = items.filter((i) => i.copy.status === 'wishlist').length
   const editing = route.name === 'new' || route.name === 'editGame' || route.name === 'editCopy' || route.name === 'newCopy' || route.name === 'scan'
@@ -63,7 +63,23 @@ function Shell({ route, children }: { route: Route; children: ReactNode }) {
         </div>
       </nav>
 
-      <main className={editing ? 'content editing' : 'content'}>{children}</main>
+      <main className={editing ? 'content editing' : 'content'}>
+        {offline && (
+          <div className="offline-banner" role="status">
+            <Icon name="offline" size={18} />
+            <p className="grow">
+              <strong>Hors ligne</strong> · consultation seule (copie de cet appareil)
+            </p>
+            <button type="button" className="link-btn" onClick={reload} disabled={loading}>
+              {loading ? 'Connexion…' : 'Réessayer'}
+            </button>
+            <button type="button" className="link-btn" onClick={leaveOffline}>
+              Se reconnecter
+            </button>
+          </div>
+        )}
+        {children}
+      </main>
 
       {!editing && (
         <nav className="bottombar" aria-label="Navigation principale">
@@ -89,11 +105,11 @@ function Shell({ route, children }: { route: Route; children: ReactNode }) {
 }
 
 export default function App() {
-  const { session, authReady } = useStore()
+  const { session, authReady, offline } = useStore()
   const route = useRoute()
 
   if (!authReady) return <div className="splash" aria-busy="true" />
-  if (!session) return <LoginPage />
+  if (!session && !offline) return <LoginPage />
 
   let page: ReactNode
   switch (route.name) {

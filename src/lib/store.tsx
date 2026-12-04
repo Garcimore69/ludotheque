@@ -8,6 +8,9 @@ import type { Copy, CopyInput, Game, GameInput, Item } from './types'
 interface Store {
   session: Session | null
   authReady: boolean
+  offline: boolean // collection locale affichée sans serveur, consultation seule
+  offlineEmail: string | null
+  leaveOffline: () => void // revenir à l'écran de connexion
   loading: boolean
   ready: boolean // collection chargée au moins une fois (cache ou serveur)
   error: string | null
@@ -31,8 +34,37 @@ const Ctx = createContext<Store | null>(null)
 
 const cacheKey = (uid: string) => `ludo-cache-${uid}`
 
+// Dernier compte connecté sur cet appareil (identifiant + e-mail, rien d'autre)
+const LAST_USER = 'ludo-last-user'
+const STARTUP_TIMEOUT = 4000
+
+interface LastUser {
+  id: string
+  email: string
+}
+
+function readLastUser(): LastUser | null {
+  try {
+    const u = JSON.parse(localStorage.getItem(LAST_USER) ?? 'null') as LastUser | null
+    return u?.id && localStorage.getItem(cacheKey(u.id)) ? u : null
+  } catch {
+    return null
+  }
+}
+
+function writeLastUser(u: LastUser) {
+  try {
+    localStorage.setItem(LAST_USER, JSON.stringify(u))
+  } catch {
+    /* stockage bloqué */
+  }
+}
+
+export const OFFLINE_MSG = 'Hors ligne : modification impossible pour le moment.'
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
+  const [offlineUser, setOfflineUser] = useState<LastUser | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const [games, setGames] = useState<Map<string, Game>>(new Map())
   const [copies, setCopies] = useState<Copy[]>([])
@@ -45,20 +77,62 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const scheduled = useRef(false)
 
   // ---- Session
+  // Hors ligne (réseau coupé, projet Supabase en pause) : on n'attend pas le
+  // serveur, la dernière collection connue s'ouvre en consultation seule.
   useEffect(() => {
     if (!supabase) {
       setAuthReady(true)
       return
     }
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
+    const sb = supabase
+    let settled = false
+    const goOffline = () => {
+      if (settled) return
+      settled = true
+      setOfflineUser(readLastUser())
       setAuthReady(true)
+    }
+    const timer = setTimeout(goOffline, navigator.onLine ? STARTUP_TIMEOUT : 0)
+    sb.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (data.session) {
+          clearTimeout(timer)
+          settled = true
+          setSession(data.session)
+          setOfflineUser(null)
+          setAuthReady(true)
+        } else if (error) {
+          clearTimeout(timer)
+          goOffline() // jeton non renouvelable faute de serveur
+        } else if (!settled) {
+          clearTimeout(timer)
+          settled = true
+          setAuthReady(true) // vraiment déconnecté : écran de connexion
+        }
+      })
+      .catch(() => {
+        clearTimeout(timer)
+        goOffline()
+      })
+    const { data } = sb.auth.onAuthStateChange((_e, s) => {
+      setSession(s)
+      if (s) {
+        setOfflineUser(null)
+        writeLastUser({ id: s.user.id, email: s.user.email ?? '' })
+      } else {
+        // Session perdue sans déconnexion volontaire : on garde la copie locale
+        setOfflineUser(readLastUser())
+      }
     })
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
-    return () => data.subscription.unsubscribe()
+    return () => {
+      clearTimeout(timer)
+      data.subscription.unsubscribe()
+    }
   }, [])
 
-  const uid = session?.user.id ?? null
+  const offline = !session && !!offlineUser
+  const uid = session?.user.id ?? offlineUser?.id ?? null
 
   const apply = useCallback((g: Game[], c: Copy[]) => {
     setGames(new Map(g.map((x) => [x.id, x])))
@@ -83,6 +157,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLoading(true)
     setError(null)
     try {
+      if (!session && supabase) {
+        // Mode hors ligne : le serveur est-il revenu ?
+        const { data } = await supabase.auth.getSession()
+        if (!data.session) throw new Error('serveur toujours injoignable')
+        setSession(data.session)
+        setOfflineUser(null)
+      }
       const { games: g, copies: c } = await api.loadCollection()
       apply(g, c)
       setReady(true)
@@ -92,8 +173,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false)
     }
-  }, [uid, apply, persist])
+  }, [uid, session, apply, persist])
 
+  // Recharge seulement au changement de compte (pas à chaque renouvellement de jeton)
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
   useEffect(() => {
     if (!uid) {
       apply([], [])
@@ -110,8 +194,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch {
       /* cache illisible : on attend le serveur */
     }
-    reload()
-  }, [uid, apply, reload])
+    if (navigator.onLine) reloadRef.current()
+  }, [uid, apply])
+
+  // Serveur revenu de lui-même (jeton renouvelé) : on rafraîchit la collection
+  const wasOffline = useRef(false)
+  useEffect(() => {
+    if (wasOffline.current && !offline && session) reloadRef.current()
+    wasOffline.current = offline
+  }, [offline, session])
+
+  // Retour du réseau : nouvelle tentative
+  useEffect(() => {
+    const onOnline = () => reloadRef.current()
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [])
 
   // Garde la copie locale à jour après chaque modification
   useEffect(() => {
@@ -136,6 +234,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (path: string | null) => {
       if (!path) return null
       if (urls[path]) return urls[path]
+      if (offline) return null
       if (!signing.current.has(path)) {
         signing.current.add(path)
         pending.current.add(path)
@@ -146,7 +245,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return null
     },
-    [urls, flush],
+    [urls, flush, offline],
   )
 
   const items = useMemo<Item[]>(() => {
@@ -169,9 +268,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return next
     })
 
+  const guard = () => {
+    if (offline) throw new Error(OFFLINE_MSG)
+  }
+
   const store: Store = {
     session,
     authReady,
+    offline,
+    offlineEmail: offlineUser?.email ?? null,
+    leaveOffline: () => setOfflineUser(null),
     loading,
     ready,
     error,
@@ -181,6 +287,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     photoUrl,
     reload,
     async createGameWithCopy(gi, ci) {
+      guard()
       const game = await api.insertGame(gi)
       upsertGame(game)
       const copy = await api.insertCopy({ ...ci, game_id: game.id })
@@ -188,11 +295,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { game, copy }
     },
     async saveGame(id, patch) {
+      guard()
       const g = await api.updateGame(id, patch)
       upsertGame(g)
       return g
     },
     async removeGame(id) {
+      guard()
       const paths = copies.filter((c) => c.game_id === id && c.image_path).map((c) => c.image_path!)
       await api.deleteGame(id)
       await Promise.all(paths.map((p) => api.removePhoto(p).catch(() => {})))
@@ -204,22 +313,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setCopies((l) => l.filter((c) => c.game_id !== id))
     },
     async addCopy(ci) {
+      guard()
       const c = await api.insertCopy(ci)
       upsertCopy(c)
       return c
     },
     async saveCopy(id, patch) {
+      guard()
       const c = await api.updateCopy(id, patch)
       upsertCopy(c)
       return c
     },
     async removeCopy(id) {
+      guard()
       const old = copies.find((c) => c.id === id)
       await api.deleteCopy(id)
       if (old?.image_path) await api.removePhoto(old.image_path).catch(() => {})
       setCopies((l) => l.filter((c) => c.id !== id))
     },
     async setPhoto(copy, file) {
+      guard()
       if (!uid) throw new Error('Non connecté')
       const blob = await compressImage(file)
       const path = await api.uploadPhoto(uid, copy.id, blob)
@@ -229,6 +342,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (copy.image_path) await api.removePhoto(copy.image_path).catch(() => {})
     },
     async clearPhoto(copy) {
+      guard()
       if (!copy.image_path) return
       const c = await api.updateCopy(copy.id, { image_path: null })
       upsertCopy(c)
@@ -236,7 +350,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     async signOut() {
       if (uid) localStorage.removeItem(cacheKey(uid))
-      await supabase?.auth.signOut()
+      localStorage.removeItem(LAST_USER)
+      setOfflineUser(null)
+      await supabase?.auth.signOut().catch(() => {})
     },
   }
 
